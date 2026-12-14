@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type Database from 'better-sqlite3';
 import { getDatabase, closeDatabase } from '../src/db/database.js';
+import { WRITE_BACK_REMINDER } from '../src/config/messages.js';
 import { initKnowledgeStore } from '../src/services/knowledge-store.js';
 import { resetGit } from '../src/services/git-service.js';
 import { attachShutdownHooks, createServer } from '../src/server.js';
@@ -68,6 +69,33 @@ describe('MCP server surface (story 1.6)', () => {
       'search_knowledge',
       'update_card_status',
     ]);
+  });
+
+  it('WRITE_BACK_REMINDER tells agents not to report usage on unread snippets or unused related leads', () => {
+    expect(WRITE_BACK_REMINDER).toContain('get_card');
+    expect(WRITE_BACK_REMINDER).toContain('Do NOT report usage on unread search snippets');
+  });
+
+  it('documents bare stack tags, package-scoped version_range, restricted sensitivity, and short FTS queries in tool schemas', async () => {
+    const { tools } = await client.listTools();
+    const saveDraft = tools.find((t) => t.name === 'save_learning_draft')!;
+    const saveProps = (saveDraft.inputSchema as { properties: Record<string, { description?: string }> }).properties;
+    expect(saveProps['stack']?.description).toBe(
+      'Bare tech stack tags (e.g. ["go", "pgx"]), never with "@version" — put versions in version_range',
+    );
+    expect(saveProps['version_range']?.description).toBe(
+      'Semver range ("*", "^3.4.0") or package-scoped ranges ("pgx@^5.0.0, gorm@^1.25.0")',
+    );
+    expect(saveProps['sensitivity']?.description).toBe(
+      'Set "restricted" when the card names internal hosts/domains, cluster pods/secrets, vendor audit terms, or unpatched security gaps; defaults to "normal"',
+    );
+
+    const search = tools.find((t) => t.name === 'search_knowledge')!;
+    const searchProps = (search.inputSchema as { properties: Record<string, { description?: string }> }).properties;
+    expect(search.description).toContain('2–4 technical keywords');
+    expect(search.description).toContain('hidden_draft_matches');
+    expect(search.description).toContain('get_card');
+    expect(searchProps['query']?.description).toContain('2–4 technical keywords');
   });
 
   it('exposes the distill_project_knowledge prompt and interpolates project_path', async () => {

@@ -79,8 +79,12 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
         type: z.enum(CARD_TYPES).describe('Card type'),
         scope: z.enum(CARD_SCOPES).describe('Applicability scope'),
         applies_to: z.array(z.string()).describe('Project/target identifiers this card applies to'),
-        stack: z.array(z.string()).describe('Tech stack tags this card applies to'),
-        version_range: z.string().describe('Semver range this card applies to'),
+        stack: z
+          .array(z.string())
+          .describe('Bare tech stack tags (e.g. ["go", "pgx"]), never with "@version" — put versions in version_range'),
+        version_range: z
+          .string()
+          .describe('Semver range ("*", "^3.4.0") or package-scoped ranges ("pgx@^5.0.0, gorm@^1.25.0")'),
         body: z
           .string()
           .describe(
@@ -94,7 +98,12 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
           .optional()
           .describe('Id of an existing card this one supersedes — recorded as a pending marker only; the old card is left unchanged'),
         conflicts_with: z.array(z.string()).optional().describe('Ids explicitly declared as conflicting with this card'),
-        sensitivity: z.enum(CARD_SENSITIVITIES).optional().describe('Defaults to "normal"'),
+        sensitivity: z
+          .enum(CARD_SENSITIVITIES)
+          .optional()
+          .describe(
+            'Set "restricted" when the card names internal hosts/domains, cluster pods/secrets, vendor audit terms, or unpatched security gaps; defaults to "normal"',
+          ),
         source_commit: z
           .string()
           .describe(
@@ -123,9 +132,13 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
     {
       title: 'Search Knowledge',
       description:
-        'Search knowledge cards by keyword or verbatim error message. Pass `context` (stack + versions read from your .knowledge-map.yaml) so results rank by facet relevance, not just text match; also pass `project` (and `aliases`) from the same file in `context`. Each result has a `match` label; `match: "related"` or `no_direct_match: true` means only partial matches were found, so use them as leads, not answers, and a `hint` appears when the store has no verified cards. Returns compact snippets only, never full card bodies. Every response carries a write_back_reminder: after using a returned card you MUST call report_card_usage(id, outcome).',
+        'Search knowledge cards by 2–4 technical keywords, identifiers, or an exact error token (the primary tier uses strict FTS5 AND over every word, so long sentences miss; include English technical terms when cards may be bilingual). Pass `context` (stack + versions read from your .knowledge-map.yaml) so results rank by facet relevance, not just text match; also pass `project` (and `aliases`) from the same file in `context`. Each result has a `match` label; `match: "related"` or `no_direct_match: true` means only partial matches were found, so use them as leads, not answers. `hidden_draft_matches` counts unverified drafts that matched when verified direct matches missed, and a `hint` appears when the store has no verified cards. Returns compact snippets only, never full card bodies — open a card via `get_card` before relying on it. Every response carries a write_back_reminder: after opening a card with `get_card` and applying it, call `report_card_usage(id, outcome)` — never report usage on unread snippets or unused `match: "related"` leads.',
       inputSchema: {
-        query: z.string().describe('Search query — keywords or a verbatim error message'),
+        query: z
+          .string()
+          .describe(
+            'Search query — pass 2–4 technical keywords, identifiers, or an exact error token (primary tier is strict FTS5 AND over every word; include English technical terms when cards may be bilingual)',
+          ),
         context: z
           .object({
             stack: z.array(z.string()).optional().describe('Tech stack tags of the calling repo'),
