@@ -1,6 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import Database from 'better-sqlite3';
 import { initializeSchema } from '../../src/db/schema.js';
+import { initKnowledgeStore } from '../../src/services/knowledge-store.js';
+import { resetGit } from '../../src/services/git-service.js';
+import { saveLearningDraft, updateCardStatus, type SaveLearningDraftInput } from '../../src/services/card-service.js';
+import { countMatchingDrafts } from '../../src/services/search-service.js';
+import * as telemetry from '../../src/services/telemetry-service.js';
 import { handleSearchKnowledge, WRITE_BACK_REMINDER } from '../../src/tools/search-knowledge.js';
 import { EMPTY_STORE_HINT } from '../../src/config/messages.js';
 
@@ -215,5 +223,138 @@ describe('handleSearchKnowledge', () => {
 
     expect(parseResponse(handleSearchKnowledge(db, { query: 'zebracrossing' })).results).toHaveLength(5);
     expect(parseResponse(handleSearchKnowledge(db, { query: 'zebracrossing', limit: 10 })).results).toHaveLength(8);
+  });
+
+  describe('hidden_draft_matches', () => {
+    let storeDir: string;
+
+    const baseDraft: SaveLearningDraftInput = {
+      title: 'Base draft title',
+      type: 'pattern',
+      scope: 'project',
+      applies_to: ['api'],
+      stack: ['node'],
+      version_range: '>=1.0.0',
+      body: 'Base draft body.',
+      source_commit: 'abc1234',
+      provenance: 'agent-observation',
+    };
+
+    beforeEach(async () => {
+      storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardloom-search-hidden-drafts-'));
+      await initKnowledgeStore(storeDir);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+      resetGit();
+      fs.rmSync(storeDir, { recursive: true, force: true });
+    });
+
+    it('reports hidden_draft_matches count (and zero draft content) when verified search has 0 direct hits', async () => {
+      await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Acme ledger export schema version',
+        body: '## Symptom\nExports must read ledger_entries.schema_version.',
+      });
+
+      const res = JSON.parse(handleSearchKnowledge(db, { query: 'ledger schema_version' }).content[0]!.text);
+      expect(res.results).toEqual([]);
+      expect(res.hidden_draft_matches).toBe(1);
+      expect(JSON.stringify(res)).not.toContain('ledger_entries');
+      expect(JSON.stringify(res)).not.toContain('Acme ledger export');
+      expect(JSON.stringify(res)).not.toContain('pattern-acme-ledger-export-schema-version');
+    });
+
+    it('reports hidden_draft_matches when verified results only match as related (no_direct_match)', async () => {
+      process.env.SEARCH_FALLBACK = 'tiered';
+      insertCard(db, {
+        id: 'pattern-verified-ledger',
+        title: 'Ledger overview',
+        body: 'General ledger notes.',
+        appliesTo: ['worker'],
+      });
+      await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Acme ledger export schema version',
+        body: '## Symptom\nExports must read ledger_entries.schema_version.',
+      });
+
+      const res = JSON.parse(handleSearchKnowledge(db, { query: 'ledger schema_version' }).content[0]!.text);
+      expect(res.no_direct_match).toBe(true);
+      expect(res.hidden_draft_matches).toBe(1);
+      expect(JSON.stringify(res)).not.toContain('ledger_entries');
+    });
+
+    it('omits hidden_draft_matches when a verified direct match exists, when include_drafts is true, or when the only matching draft is restricted', async () => {
+      await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Restricted internal keydb resync',
+        sensitivity: 'restricted',
+        body: '## Symptom\nInternal prod endpoint.',
+      });
+      const res = JSON.parse(handleSearchKnowledge(db, { query: 'keydb resync' }).content[0]!.text);
+      expect(res.hidden_draft_matches).toBeUndefined();
+
+      const normalDraft = await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Normal outbox batch flush',
+        applies_to: ['worker'],
+        body: '## Symptom\nFlush outbox batches in order.',
+      });
+      const withIncludeDrafts = JSON.parse(
+        handleSearchKnowledge(db, { query: 'outbox batch flush', include_drafts: true }).content[0]!.text,
+      );
+      expect(withIncludeDrafts.results.map((r: { id: string }) => r.id)).toContain(normalDraft.id);
+      expect(withIncludeDrafts.hidden_draft_matches).toBeUndefined();
+
+      const verifiedAlso = await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Verified outbox batch flush guide',
+        applies_to: ['scheduler'],
+        body: '## Symptom\nVerified outbox batch flush rule.',
+      });
+      await updateCardStatus(db, storeDir, {
+        id: verifiedAlso.id,
+        action: 'verify',
+        verified_by: 'reviewer',
+        verification_method: 'manual-review',
+      });
+      const withVerifiedDirect = JSON.parse(
+        handleSearchKnowledge(db, { query: 'outbox batch flush' }).content[0]!.text,
+      );
+      expect(withVerifiedDirect.results.map((r: { id: string }) => r.id)).toEqual([verifiedAlso.id]);
+      expect(withVerifiedDirect.hidden_draft_matches).toBeUndefined();
+    });
+
+    it('does not alter telemetry resultCount or outcome when hidden_draft_matches > 0', async () => {
+      const spy = vi.spyOn(telemetry, 'recordSearch');
+      await saveLearningDraft(db, storeDir, {
+        ...baseDraft,
+        title: 'Acme ledger export schema version',
+        body: '## Symptom\nExports must read ledger_entries.schema_version.',
+      });
+
+      const res = JSON.parse(handleSearchKnowledge(db, { query: 'ledger schema_version' }).content[0]!.text);
+      expect(res.hidden_draft_matches).toBe(1);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resultCount: 0,
+          outcome: 'empty',
+        }),
+      );
+    });
+
+    it('countMatchingDrafts returns 0 for blank or FTS-syntax-rejected queries without throwing', () => {
+      insertCard(db, { id: 'pattern-draft-edge', status: 'draft', body: 'edge case draft body' });
+      expect(countMatchingDrafts(db, '')).toBe(0);
+      expect(countMatchingDrafts(db, '   ')).toBe(0);
+      expect(countMatchingDrafts(db, '"')).toBe(0);
+      expect(countMatchingDrafts(db, '"""')).toBe(0);
+
+      const blankRes = JSON.parse(handleSearchKnowledge(db, { query: '   ' }).content[0]!.text);
+      expect(blankRes.hidden_draft_matches).toBeUndefined();
+    });
   });
 });

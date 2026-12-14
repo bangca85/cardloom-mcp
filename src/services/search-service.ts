@@ -247,6 +247,35 @@ export function hasVerifiedCards(db: Database.Database): boolean {
   return db.prepare("SELECT 1 FROM cards WHERE status = 'verified' LIMIT 1").get() !== undefined;
 }
 
+/**
+ * Counts draft cards matching all query terms via FTS5 without exposing any draft ID, title, or body (AD-10/AD-15).
+ * Respects sensitivity filtering (`normal` only unless `opts.includeRestricted` is true).
+ */
+export function countMatchingDrafts(
+  db: Database.Database,
+  query: string,
+  opts?: { includeRestricted?: boolean },
+): number {
+  if (typeof query !== 'string' || !query.trim()) return 0;
+  const andQuery = buildFtsQuery(query);
+  if (!andQuery) return 0;
+  const sensitivityClause = opts?.includeRestricted ? '' : "AND cards.sensitivity = 'normal'";
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM cards_fts JOIN cards ON cards.rowid = cards_fts.rowid WHERE cards_fts MATCH @query AND cards.status = 'draft' ${sensitivityClause}`,
+      )
+      .get({ query: andQuery }) as { c: number } | undefined;
+    return row?.c ?? 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if ((err as { code?: unknown }).code === 'SQLITE_ERROR' && FTS_SYNTAX_ERROR.test(message)) {
+      return 0;
+    }
+    throw err;
+  }
+}
+
 export function searchCards(db: Database.Database, query: string, opts: SearchOptions = {}, now: Date = new Date()): SearchResultItem[] {
   if (typeof query !== 'string' || !query.trim()) {
     return [];
