@@ -8,8 +8,8 @@ All notable changes to this project will be documented in this file.
   per technology in `parseVersionRangeSpec`, `versionRangesIntersect`, `facetsIntersect` and `cardDriftsFor` (used by
   both `search_knowledge` and `upgrade-check`), alongside `*` and bare semver ranges. Legacy unparseable ranges on disk
   still fall back to `*` at read time. `save_learning_draft` now strips outer balanced quotes on `version_range` and
-  validates both fields at write time, rejecting `@version` inside `stack` tags and empty or non-semver `version_range`
-  values before writing.
+  validates both fields at write time, rejecting `@version` inside `stack` tags (while allowing bare `@scope/pkg` names)
+  and empty or non-semver `version_range` values before writing.
 - `search_knowledge` returns `hidden_draft_matches` when `include_drafts` is false and verified search finds no direct
   match (`results` empty or `no_direct_match: true`): the count of `draft` cards matching all query terms via FTS5
   (respecting `sensitivity: "normal"` unless `include_restricted: true`), without exposing draft ids, titles or bodies.
@@ -22,7 +22,7 @@ All notable changes to this project will be documented in this file.
   `hidden_draft_matches` to the user before re-searching with `include_drafts: true`, and to set
   `sensitivity: "restricted"` when naming internal hosts or domains, cluster resources, vendor compliance terms or
   unpatched security gaps.
-- `doctor` (`npx cardloom-mcp doctor [--json]`, `npm run doctor`) reports a `hygiene` summary (`invalidVersionRanges`,
+- `doctor` (`npx cardloom-mcp doctor`, `npm run doctor`) reports a `hygiene` summary (`invalidVersionRanges`,
   `versionInStackTags`, `needsReviewVerified`, `draftOnlyProjects` capped at 10, `benchmarkMissingCards`) and prints a
   `Hygiene:` section whenever any count is non-zero: non-deprecated cards with a non-semver `version_range` or
   `@version` in `stack`, verified cards flagged `needs_review`, projects that have drafts waiting but zero verified

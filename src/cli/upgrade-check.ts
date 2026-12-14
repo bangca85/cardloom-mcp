@@ -6,6 +6,7 @@ import { validRange } from 'semver';
 import { config } from '../config/env.js';
 import { initializeSchema } from '../db/schema.js';
 import { cardDriftsFor } from '../services/search-service.js';
+import { parseVersionRangeSpec } from '../utils/facets-intersect.js';
 import { KNOWLEDGE_MAP_FILE, normalizeTech, readKnowledgeMapDocument, splitTechVersion } from '../utils/knowledge-map.js';
 import { buildFreshIndex } from './benchmark.js';
 
@@ -80,9 +81,14 @@ export function runUpgradeCheck(db: Database.Database, map: { stack: string[] },
   return resolved.map(({ tech, from, to }) => {
     const check: UpgradeCheck = { tech, from, to, stopApplying: [], startApplying: [], stillApplying: [] };
     for (const row of rows) {
-      // An empty or invalid range is read as "*" by normalizeRange: leave it out like a literal "*".
-      const normalized = validRange(row.version_range);
-      if (normalized === null || normalized === '*') continue;
+      // An empty, wildcard or invalid range (or a scoped range without a concrete constraint on `tech`) is left out.
+      const spec = parseVersionRangeSpec(row.version_range);
+      if (spec.kind === 'wildcard' || spec.kind === 'invalid') continue;
+      if (spec.kind === 'bare' && validRange(spec.range) === '*') continue;
+      if (spec.kind === 'scoped') {
+        const r = spec.ranges.get(tech);
+        if (r === undefined || validRange(r) === '*') continue;
+      }
       let stackTags: unknown;
       try {
         stackTags = JSON.parse(row.stack);

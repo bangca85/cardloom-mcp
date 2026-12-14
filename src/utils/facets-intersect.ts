@@ -34,6 +34,15 @@ export function stripBalancedQuotes(raw: string): string {
   return out;
 }
 
+export function hasVersionInStackTag(tag: string): boolean {
+  const trimmed = tag.trim();
+  if (trimmed.startsWith('@')) {
+    const rest = trimmed.slice(1);
+    return rest.includes('@') || !rest.includes('/');
+  }
+  return trimmed.includes('@');
+}
+
 export function parseVersionRangeSpec(raw: string | null | undefined): ParsedVersionRange {
   if (raw === null || raw === undefined || typeof raw !== 'string') {
     return { kind: 'wildcard' };

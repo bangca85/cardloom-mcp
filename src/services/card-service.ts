@@ -6,7 +6,12 @@ import { MutationPipeline } from './mutation-pipeline.js';
 import { checkConflict } from './conflict-engine.js';
 import { computeTrust } from './trust-service.js';
 import { validateCardStrict, type Card } from '../types/card-schema.js';
-import { normalizeProjectKey, parseVersionRangeSpec, stripBalancedQuotes } from '../utils/facets-intersect.js';
+import {
+  hasVersionInStackTag,
+  normalizeProjectKey,
+  parseVersionRangeSpec,
+  stripBalancedQuotes,
+} from '../utils/facets-intersect.js';
 import { generateSlug } from '../utils/slug-generator.js';
 import { daysSince } from '../utils/date.js';
 import { resolveSupersededBy } from '../utils/supersede-trace.js';
@@ -127,7 +132,7 @@ export async function saveLearningDraft(
     validate: () => {
       validatedCard = validateCardStrict(cardData);
 
-      if (validatedCard.stack.some((t) => t.includes('@'))) {
+      if (validatedCard.stack.some(hasVersionInStackTag)) {
         throw new ValidationError([
           {
             field: 'stack',

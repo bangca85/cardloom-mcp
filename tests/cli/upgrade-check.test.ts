@@ -160,6 +160,42 @@ describe('runUpgradeCheck', () => {
     expect(check.tech).toBe('next-js');
     expect(check.stopApplying).toEqual(['cnj']);
   });
+
+  it('evaluates package-scoped version_range cards per target tech and omits unconstrained techs', () => {
+    insertCard(db, { id: 'cpgx', range: 'pgx@^5.0.0', stack: ['go', 'pgx'] });
+    insertCard(db, { id: 'cpgx-any', range: 'pgx@*', stack: ['go', 'pgx'] });
+    const map = { stack: ['go@1.23.0', 'pgx@5.5.0'] };
+
+    const [majorUpgrade] = runUpgradeCheck(db, map, ['pgx@6.0.0']);
+    expect(majorUpgrade).toEqual({
+      tech: 'pgx',
+      from: '5.5.0',
+      to: '6.0.0',
+      stopApplying: ['cpgx'],
+      startApplying: [],
+      stillApplying: [],
+    });
+
+    const [minorUpgrade] = runUpgradeCheck(db, map, ['pgx@5.6.0']);
+    expect(minorUpgrade).toEqual({
+      tech: 'pgx',
+      from: '5.5.0',
+      to: '5.6.0',
+      stopApplying: [],
+      startApplying: [],
+      stillApplying: ['cpgx'],
+    });
+
+    const [goUpgrade] = runUpgradeCheck(db, map, ['go@1.24.0']);
+    expect(goUpgrade).toEqual({
+      tech: 'go',
+      from: '1.23.0',
+      to: '1.24.0',
+      stopApplying: [],
+      startApplying: [],
+      stillApplying: [],
+    });
+  });
 });
 
 describe('parseUpgradeCheckArgs', () => {

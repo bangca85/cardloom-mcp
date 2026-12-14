@@ -96,6 +96,10 @@ describe('MCP server surface (story 1.6)', () => {
     expect(search.description).toContain('hidden_draft_matches');
     expect(search.description).toContain('get_card');
     expect(searchProps['query']?.description).toContain('2–4 technical keywords');
+
+    const reportUsage = tools.find((t) => t.name === 'report_card_usage')!;
+    expect(reportUsage.description).toContain('opened with get_card');
+    expect(reportUsage.description).toContain('never report on unread search_knowledge snippets');
   });
 
   it('exposes the distill_project_knowledge prompt and interpolates project_path', async () => {
@@ -464,5 +468,23 @@ describe('attachShutdownHooks', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(closedDb).toBe(1);
     expect(exits).toEqual([0]);
+
+    const procThrowDb = new EventEmitter();
+    attachShutdownHooks({
+      stdin: new EventEmitter() as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: procThrowDb as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      closeServer: async () => {},
+      closeDb: () => {
+        closedDb++;
+        throw new Error('db already closed');
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+    procThrowDb.emit('SIGTERM');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(2);
+    expect(exits).toEqual([0, 0]);
   });
 });

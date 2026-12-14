@@ -4,6 +4,7 @@ import {
   scopesIntersect,
   versionRangesIntersect,
   facetsIntersect,
+  hasVersionInStackTag,
   parseVersionRangeSpec,
   classifyScopeLayer,
   normalizeProjectKey,
@@ -156,6 +157,17 @@ describe('parseVersionRangeSpec', () => {
     expect(parseVersionRangeSpec('acme-wire-v1').kind).toBe('invalid');
     expect(parseVersionRangeSpec('project decision 2026-10-08').kind).toBe('invalid');
     expect(parseVersionRangeSpec('pgx@').kind).toBe('invalid');
+  });
+});
+
+describe('hasVersionInStackTag', () => {
+  it('allows bare technology names and bare @scope/pkg tags while rejecting @version and non-slash @tags', () => {
+    expect(hasVersionInStackTag('go')).toBe(false);
+    expect(hasVersionInStackTag('@types/node')).toBe(false);
+    expect(hasVersionInStackTag('  @modelcontextprotocol/sdk  ')).toBe(false);
+    expect(hasVersionInStackTag('@types/node@22.0.0')).toBe(true);
+    expect(hasVersionInStackTag('flutter@3.44.5')).toBe(true);
+    expect(hasVersionInStackTag('@flutter')).toBe(true);
   });
 });
 

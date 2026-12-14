@@ -179,7 +179,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
     {
       title: 'Report Card Usage',
       description:
-        'Report the outcome of using a card you got from search_knowledge or get_card. This is mandatory: every card you use, you MUST report back with confirmed (it worked), refuted (it was wrong/outdated), or neutral (inconclusive). This is how trust scores and needs_review flags stay accurate.',
+        'Report the outcome of applying a card you opened with get_card (never report on unread search_knowledge snippets or unused match:"related" leads). This is mandatory: every card you use, you MUST report back with confirmed (it worked), refuted (it was wrong/outdated), or neutral (inconclusive). This is how trust scores and needs_review flags stay accurate.',
       inputSchema: {
         id: z.string().describe('Card id'),
         // Intentionally a loose string, not z.enum — an invalid value must reach our own
@@ -284,7 +284,9 @@ export function attachShutdownHooks(deps: {
       } catch {
         // Ignore transport/server close errors during shutdown
       } finally {
-        deps.closeDb();
+        try {
+          deps.closeDb();
+        } catch {}
       }
       exit(0);
     })();

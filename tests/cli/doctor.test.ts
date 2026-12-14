@@ -460,6 +460,29 @@ describe('runDoctor hygiene diagnostics', () => {
     expect(formatDoctorReport(cleanReport)).not.toContain('Hygiene:');
   });
 
+  it('allows bare @scope/pkg stack tags while counting @scope/pkg@version and @non-scoped tags in hygiene', async () => {
+    writeCard(
+      tmp,
+      'pattern-npm-scoped-clean.md',
+      cardFile({ title: 'Clean scoped pkg', status: 'verified', stack: ['@types/node', '@modelcontextprotocol/sdk'] }),
+    );
+    const clean = await runDoctor(tmp, path.join(tmp, 'index.db'), NOW);
+    expect(clean.hygiene.versionInStackTags).toBe(0);
+
+    writeCard(
+      tmp,
+      'pattern-npm-scoped-versioned.md',
+      cardFile({ title: 'Versioned scoped pkg', status: 'draft', stack: ['@types/node@22.0.0'] }),
+    );
+    writeCard(
+      tmp,
+      'pattern-non-slash-at.md',
+      cardFile({ title: 'Leading at without slash', status: 'draft', stack: ['@flutter'] }),
+    );
+    const dirty = await runDoctor(tmp, path.join(tmp, 'index.db'), NOW);
+    expect(dirty.hygiene.versionInStackTags).toBe(2);
+  });
+
   it('excludes deprecated cards from schema hygiene, caps sorted draft-only projects at 10, and deduplicates missing expected/forbidden benchmark IDs', async () => {
     writeCard(
       tmp,

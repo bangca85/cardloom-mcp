@@ -175,9 +175,17 @@ describe('saveLearningDraft', () => {
     expect(count.c).toBe(1);
   });
 
-  it('saveLearningDraft rejects @version inside stack tags and unparseable version_range, while accepting scoped pkg@range', async () => {
+  it('saveLearningDraft rejects @version inside stack tags and unparseable version_range, while accepting bare @scope/pkg and scoped pkg@range', async () => {
     await expect(
       saveLearningDraft(db, storePath, baseInput({ stack: ['flutter@3.44.5'] })),
+    ).rejects.toThrow(/stack tags must be bare technology names/i);
+
+    await expect(
+      saveLearningDraft(db, storePath, baseInput({ stack: ['@types/node@22.0.0'] })),
+    ).rejects.toThrow(/stack tags must be bare technology names/i);
+
+    await expect(
+      saveLearningDraft(db, storePath, baseInput({ stack: ['@flutter'] })),
     ).rejects.toThrow(/stack tags must be bare technology names/i);
 
     await expect(
@@ -194,6 +202,17 @@ describe('saveLearningDraft', () => {
       }),
     );
     expect(ok.status).toBe('draft');
+
+    const npmScopedStack = await saveLearningDraft(
+      db,
+      storePath,
+      baseInput({
+        title: 'Scoped npm package stack card',
+        stack: ['@types/node', '@modelcontextprotocol/sdk'],
+        version_range: '@types/node@^22.0.0',
+      }),
+    );
+    expect(npmScopedStack.status).toBe('draft');
 
     const quoted = await saveLearningDraft(
       db,

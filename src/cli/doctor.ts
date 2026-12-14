@@ -7,7 +7,7 @@ import { EMPTY_STORE_HINT } from '../config/messages.js';
 import { emptyReview } from '../types/review-stats.js';
 import type { ReviewStats } from '../types/review-stats.js';
 import { computeCardFlags } from '../services/card-service.js';
-import { normalizeProjectKey, parseVersionRangeSpec } from '../utils/facets-intersect.js';
+import { hasVersionInStackTag, normalizeProjectKey, parseVersionRangeSpec } from '../utils/facets-intersect.js';
 import { isMergePromotion, isRejectionReason } from '../utils/rejection.js';
 import { buildFreshIndex, parseQueriesYaml } from './benchmark.js';
 import type { BenchmarkQuery } from './benchmark.js';
@@ -166,7 +166,7 @@ export function computeHygiene(
         hygiene.invalidVersionRanges++;
       }
       const stack = parseJsonStringArray(row.stack);
-      if (stack.some((tag) => tag.includes('@'))) {
+      if (stack.some(hasVersionInStackTag)) {
         hygiene.versionInStackTags++;
       }
     }
