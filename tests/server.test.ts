@@ -8,7 +8,7 @@ import type Database from 'better-sqlite3';
 import { getDatabase, closeDatabase } from '../src/db/database.js';
 import { initKnowledgeStore } from '../src/services/knowledge-store.js';
 import { resetGit } from '../src/services/git-service.js';
-import { createServer } from '../src/server.js';
+import { attachShutdownHooks, createServer } from '../src/server.js';
 
 function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cardloom-mcp-server-'));
@@ -355,5 +355,86 @@ describe('MCP server surface (story 1.6)', () => {
     };
     expect(body.error.code).toBe('invalid_transition');
     expect(body.error.message).toBe(`${oldId} is already superseded by ${firstId}`);
+  });
+});
+
+describe('attachShutdownHooks', () => {
+  it('attachShutdownHooks closes server and database once when stdin closes or SIGTERM fires', async () => {
+    const { EventEmitter } = await import('node:events');
+    const stdin = new EventEmitter();
+    const proc = new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>;
+    let closedServer = 0;
+    let closedDb = 0;
+    const exits: number[] = [];
+
+    const detach = attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {
+        closedServer++;
+      },
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+
+    stdin.emit('close');
+    stdin.emit('end');
+    (proc as unknown as InstanceType<typeof EventEmitter>).emit('SIGTERM');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(closedServer).toBe(1);
+    expect(closedDb).toBe(1);
+    expect(exits).toEqual([0]);
+    detach();
+  });
+
+  it('closes database and exits 0 even if closeServer rejects, and detach removes signal listeners', async () => {
+    const { EventEmitter } = await import('node:events');
+    const stdin = new EventEmitter();
+    const procEmitter = new EventEmitter();
+    const proc = procEmitter as unknown as Pick<NodeJS.Process, 'once' | 'off'>;
+    let closedDb = 0;
+    const exits: number[] = [];
+
+    const detachFirst = attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {},
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+    detachFirst();
+    procEmitter.emit('SIGINT');
+    stdin.emit('end');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(0);
+    expect(exits).toEqual([]);
+
+    attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {
+        throw new Error('transport broken');
+      },
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+
+    procEmitter.emit('SIGINT');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(1);
+    expect(exits).toEqual([0]);
   });
 });

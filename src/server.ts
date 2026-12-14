@@ -5,7 +5,7 @@ import { z } from 'zod';
 import type Database from 'better-sqlite3';
 import { config } from './config/env.js';
 import { WRITE_BACK_REMINDER } from './config/messages.js';
-import { getDatabase } from './db/database.js';
+import { closeDatabase, getDatabase } from './db/database.js';
 import { initKnowledgeStore } from './services/knowledge-store.js';
 import { reconcileIndex } from './services/index-reconciler.js';
 import { renderCard } from './services/card-service.js';
@@ -253,6 +253,46 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
   return server;
 }
 
+export function attachShutdownHooks(deps: {
+  stdin: Pick<NodeJS.ReadStream, 'once'>;
+  proc: Pick<NodeJS.Process, 'once' | 'off'>;
+  closeServer: () => Promise<void>;
+  closeDb: () => void;
+  onExit?: (code: number) => void;
+}): () => void {
+  let shuttingDown = false;
+  const exit = deps.onExit ?? ((c: number) => process.exit(c));
+  const run = (): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void (async () => {
+      try {
+        await deps.closeServer();
+      } catch {
+        // Ignore transport/server close errors during shutdown
+      } finally {
+        deps.closeDb();
+      }
+      exit(0);
+    })();
+  };
+
+  deps.stdin.once('close', run);
+  deps.stdin.once('end', run);
+  deps.proc.once('SIGTERM', run);
+  deps.proc.once('SIGINT', run);
+
+  return () => {
+    deps.proc.off('SIGTERM', run);
+    deps.proc.off('SIGINT', run);
+    const maybeOff = (deps.stdin as { off?: (event: string, listener: () => void) => unknown }).off;
+    if (typeof maybeOff === 'function') {
+      maybeOff.call(deps.stdin, 'close', run);
+      maybeOff.call(deps.stdin, 'end', run);
+    }
+  };
+}
+
 export async function startServer(): Promise<void> {
   // Initialize knowledge store (dirs + git)
   await initKnowledgeStore(config.knowledgeStorePath);
@@ -269,4 +309,11 @@ export async function startServer(): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error('cardloom-knowledge MCP server started on stdio');
+
+  attachShutdownHooks({
+    stdin: process.stdin,
+    proc: process,
+    closeServer: () => server.close(),
+    closeDb: closeDatabase,
+  });
 }

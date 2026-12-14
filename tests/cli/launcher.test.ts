@@ -50,6 +50,23 @@ describe.skipIf(!built)('launcher usage and install', () => {
     expect(readdirSync(home)).toEqual([]);
   });
 
+  it('exits 1 with a clear stderr message and touches nothing when Node major < 22', () => {
+    const node20Home = mkdtempSync(join(tmpdir(), 'cardloom-node20-'));
+    try {
+      const res = spawnSync(process.execPath, [launcher, 'doctor'], {
+        env: { PATH: emptyBin, HOME: node20Home, CARDLOOM_TEST_NODE_VERSION: '20.19.6' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(res.status).toBe(1);
+      expect(res.stdout).toBe('');
+      expect(res.stderr).toContain('Node >= 22 is required (found v20.19.6)');
+      expect(readdirSync(node20Home)).toEqual([]);
+    } finally {
+      rmSync(node20Home, { recursive: true, force: true });
+    }
+  });
+
   it('an unknown argument prints the usage to stderr, exits 1 and creates nothing', () => {
     const res = launch(['bogus'], [emptyBin]);
     expect(res.code).toBe(1);
