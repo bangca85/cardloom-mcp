@@ -43,9 +43,14 @@ export function hasVersionInStackTag(tag: string): boolean {
   return trimmed.includes('@');
 }
 
+const MAX_VERSION_RANGE_LENGTH = 512;
+
 export function parseVersionRangeSpec(raw: string | null | undefined): ParsedVersionRange {
   if (raw === null || raw === undefined || typeof raw !== 'string') {
     return { kind: 'wildcard' };
+  }
+  if (raw.length > MAX_VERSION_RANGE_LENGTH) {
+    return { kind: 'invalid', raw };
   }
   const cleaned = stripBalancedQuotes(raw);
   if (cleaned === '' || cleaned === '*') {
@@ -55,7 +60,7 @@ export function parseVersionRangeSpec(raw: string | null | undefined): ParsedVer
     return { kind: 'bare', range: cleaned };
   }
 
-  const clauses = cleaned.split(/[,;\s]*[,;][,;\s]*|\s+(?=@?[a-z0-9_./-]+@)/i).map((c) => c.trim());
+  const clauses = cleaned.split(/\s*[,;]\s*|\s+(?=@?[a-z0-9_./-]+@)/i).map((c) => c.trim());
   if (clauses.length === 0 || clauses.some((c) => c === '')) {
     return { kind: 'invalid', raw };
   }

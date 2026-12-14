@@ -487,4 +487,57 @@ describe('attachShutdownHooks', () => {
     expect(closedDb).toBe(2);
     expect(exits).toEqual([0, 0]);
   });
+
+  it('waits for in-flight tool work before closing DB, and bounds shutdown when closeServer hangs', async () => {
+    const { EventEmitter } = await import('node:events');
+    const order: string[] = [];
+    let finishInFlight!: () => void;
+    const inFlightDone = new Promise<void>((resolve) => {
+      finishInFlight = () => {
+        order.push('inFlightDone');
+        resolve();
+      };
+    });
+
+    const stdin = new EventEmitter();
+    attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      waitForInFlight: () => inFlightDone,
+      closeServer: async () => {
+        order.push('closeServer');
+      },
+      closeDb: () => {
+        order.push('closeDb');
+      },
+      onExit: (code) => {
+        order.push(`exit:${code}`);
+      },
+    });
+
+    stdin.emit('close');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual([]);
+    finishInFlight();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(order).toEqual(['inFlightDone', 'closeServer', 'closeDb', 'exit:0']);
+
+    const hungStdin = new EventEmitter();
+    const hungOrder: string[] = [];
+    attachShutdownHooks({
+      stdin: hungStdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      timeoutMs: 25,
+      closeServer: () => new Promise<void>(() => {}),
+      closeDb: () => {
+        hungOrder.push('closeDb');
+      },
+      onExit: (code) => {
+        hungOrder.push(`exit:${code}`);
+      },
+    });
+    hungStdin.emit('end');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hungOrder).toEqual(['closeDb', 'exit:0']);
+  });
 });

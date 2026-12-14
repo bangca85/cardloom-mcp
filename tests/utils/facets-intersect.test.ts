@@ -157,6 +157,8 @@ describe('parseVersionRangeSpec', () => {
     expect(parseVersionRangeSpec('acme-wire-v1').kind).toBe('invalid');
     expect(parseVersionRangeSpec('project decision 2026-10-08').kind).toBe('invalid');
     expect(parseVersionRangeSpec('pgx@').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('pgx@^5.0.0,, gorm@^1.25.0').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('a'.repeat(600)).kind).toBe('invalid');
   });
 });
 

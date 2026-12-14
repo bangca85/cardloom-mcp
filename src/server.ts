@@ -62,11 +62,34 @@ const PACKAGE_VERSION: string = (
   JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf-8')) as { version: string }
 ).version;
 
+const serverInFlight = new WeakMap<McpServer, Set<Promise<unknown>>>();
+
+export async function waitForServerInFlight(server: McpServer): Promise<void> {
+  const pending = serverInFlight.get(server);
+  while (pending && pending.size > 0) {
+    await Promise.allSettled([...pending]);
+  }
+}
+
 export function createServer(db: Database.Database, knowledgeStorePath: string): McpServer {
   const server = new McpServer({
     name: 'cardloom-knowledge',
     version: PACKAGE_VERSION,
   });
+  const inFlight = new Set<Promise<unknown>>();
+  serverInFlight.set(server, inFlight);
+
+  const trackedBoundary = <Args extends unknown[], R>(handler: (...args: Args) => R | Promise<R>) => {
+    const wrapped = withErrorBoundary(handler);
+    return (...args: Args) => {
+      const p = wrapped(...args);
+      inFlight.add(p);
+      void p.finally(() => {
+        inFlight.delete(p);
+      });
+      return p;
+    };
+  };
 
   server.registerTool(
     'save_learning_draft',
@@ -124,7 +147,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
         provenance: z.string().describe('How this learning was derived'),
       },
     },
-    withErrorBoundary((args) => handleSaveLearningDraft(db, knowledgeStorePath, args)),
+    trackedBoundary((args) => handleSaveLearningDraft(db, knowledgeStorePath, args)),
   );
 
   server.registerTool(
@@ -154,7 +177,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
         limit: z.number().optional().describe(`Max results (default ${DEFAULT_SEARCH_LIMIT})`),
       },
     },
-    withErrorBoundary((args) => handleSearchKnowledge(db, args)),
+    trackedBoundary((args) => handleSearchKnowledge(db, args)),
   );
 
   server.registerTool(
@@ -171,7 +194,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
           .describe('When true, return only the first 600 characters of the body (truncated: true when cut). Default false: the full body.'),
       },
     },
-    withErrorBoundary((args) => handleGetCard(db, args)),
+    trackedBoundary((args) => handleGetCard(db, args)),
   );
 
   server.registerTool(
@@ -188,7 +211,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
         repo: z.string().optional().describe('Optional identifier for the repo this usage happened in'),
       },
     },
-    withErrorBoundary((args) => handleReportCardUsage(db, knowledgeStorePath, args)),
+    trackedBoundary((args) => handleReportCardUsage(db, knowledgeStorePath, args)),
   );
 
   server.registerTool(
@@ -216,7 +239,7 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
           .describe('For action "reconfirm": sha256 of the card file as it was listed; refused if the file changed since'),
       },
     },
-    withErrorBoundary((args) => handleUpdateCardStatus(db, knowledgeStorePath, args)),
+    trackedBoundary((args) => handleUpdateCardStatus(db, knowledgeStorePath, args)),
   );
 
   server.registerResource(
@@ -266,24 +289,44 @@ export function createServer(db: Database.Database, knowledgeStorePath: string):
   return server;
 }
 
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 3000;
+
 export function attachShutdownHooks(deps: {
   stdin: Pick<NodeJS.ReadStream, 'once'>;
   proc: Pick<NodeJS.Process, 'once' | 'off'>;
   closeServer: () => Promise<void>;
   closeDb: () => void;
+  waitForInFlight?: () => Promise<void>;
+  timeoutMs?: number;
   onExit?: (code: number) => void;
 }): () => void {
   let shuttingDown = false;
   const exit = deps.onExit ?? ((c: number) => process.exit(c));
+  const timeoutMs = deps.timeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   const run = (): void => {
     if (shuttingDown) return;
     shuttingDown = true;
     void (async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await deps.closeServer();
+        await Promise.race([
+          (async () => {
+            if (deps.waitForInFlight) {
+              try {
+                await deps.waitForInFlight();
+              } catch {}
+            }
+            await deps.closeServer();
+          })(),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
       } catch {
         // Ignore transport/server close errors during shutdown
       } finally {
+        if (timer !== undefined) clearTimeout(timer);
         try {
           deps.closeDb();
         } catch {}
@@ -328,6 +371,7 @@ export async function startServer(): Promise<void> {
   attachShutdownHooks({
     stdin: process.stdin,
     proc: process,
+    waitForInFlight: () => waitForServerInFlight(server),
     closeServer: () => server.close(),
     closeDb: closeDatabase,
   });

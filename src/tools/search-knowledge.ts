@@ -75,10 +75,14 @@ export function handleSearchKnowledge(
   }));
 
   const noDirectMatch = found.length > 0 && found.every((item) => item.match === 'related');
-  const hiddenDraftMatches =
-    !args.include_drafts && (results.length === 0 || noDirectMatch)
-      ? countMatchingDrafts(db, args.query, { includeRestricted: args.include_restricted })
-      : 0;
+  let hiddenDraftMatches = 0;
+  if (!args.include_drafts && (results.length === 0 || noDirectMatch)) {
+    try {
+      hiddenDraftMatches = countMatchingDrafts(db, args.query, { includeRestricted: args.include_restricted });
+    } catch {
+      hiddenDraftMatches = 0;
+    }
+  }
 
   return {
     content: [

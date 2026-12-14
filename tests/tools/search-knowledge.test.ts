@@ -295,11 +295,11 @@ describe('handleSearchKnowledge', () => {
     it('omits hidden_draft_matches when a verified direct match exists, when include_drafts is true, or when the only matching draft is restricted', async () => {
       await saveLearningDraft(db, storeDir, {
         ...baseDraft,
-        title: 'Restricted internal keydb resync',
+        title: 'Restricted internal cache resync',
         sensitivity: 'restricted',
         body: '## Symptom\nInternal prod endpoint.',
       });
-      const res = JSON.parse(handleSearchKnowledge(db, { query: 'keydb resync' }).content[0]!.text);
+      const res = JSON.parse(handleSearchKnowledge(db, { query: 'cache resync' }).content[0]!.text);
       expect(res.hidden_draft_matches).toBeUndefined();
 
       const normalDraft = await saveLearningDraft(db, storeDir, {
