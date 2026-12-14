@@ -227,6 +227,7 @@ describe('handleSearchKnowledge', () => {
 
   describe('hidden_draft_matches', () => {
     let storeDir: string;
+    let db: Database.Database;
 
     const baseDraft: SaveLearningDraftInput = {
       title: 'Base draft title',
@@ -243,10 +244,15 @@ describe('handleSearchKnowledge', () => {
     beforeEach(async () => {
       storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cardloom-search-hidden-drafts-'));
       await initKnowledgeStore(storeDir);
+      const metaDir = path.join(storeDir, '.metadata');
+      fs.mkdirSync(metaDir, { recursive: true });
+      db = new Database(path.join(metaDir, 'index.db'));
+      initializeSchema(db);
     });
 
     afterEach(() => {
       vi.restoreAllMocks();
+      db.close();
       resetGit();
       fs.rmSync(storeDir, { recursive: true, force: true });
     });
