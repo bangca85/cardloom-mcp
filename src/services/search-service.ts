@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3';
+import { intersects as semverIntersects, validRange } from 'semver';
 import {
   facetsIntersect,
-  versionRangesIntersect,
-  arraysIntersect,
+  parseVersionRangeSpec,
+  stripBalancedQuotes,
   classifyScopeLayer,
   type FacetSet,
   type ScopeLayer,
@@ -176,6 +177,12 @@ function computeScopeRank(layer: ScopeLayer | null, facetMatch: boolean, drift: 
   return 3;
 }
 
+function normalizeCallerRange(raw: string): string {
+  const cleaned = stripBalancedQuotes(raw);
+  if (cleaned === '' || validRange(cleaned) === null) return '*';
+  return cleaned;
+}
+
 /**
  * The one drift rule (AD-10): a verified card drifts for a caller when one of its stack tags is in the
  * caller's stack with a known version that does not intersect the card's `version_range`. `card.stack` is the
@@ -188,6 +195,9 @@ export function cardDriftsFor(
 ): boolean {
   if (card.status !== 'verified') return false;
 
+  const spec = parseVersionRangeSpec(card.version_range);
+  if (spec.kind === 'wildcard' || spec.kind === 'invalid') return false;
+
   let cardStack: string[];
   try {
     const parsed = JSON.parse(card.stack);
@@ -196,13 +206,34 @@ export function cardDriftsFor(
     return false;
   }
 
-  const normalize = (tag: string): string => tag.toLowerCase().replace(/\s+/g, '-');
+  const normalize = (tag: string): string => tag.trim().toLowerCase().replace(/\s+/g, '-');
   const callerStack = stack.map(normalize);
   const callerVersions = Object.fromEntries(Object.entries(versions).map(([k, v]) => [normalize(k), v]));
 
+  if (spec.kind === 'scoped') {
+    return cardStack.some((tag) => {
+      if (typeof tag !== 'string') return false;
+      const norm = normalize(tag);
+      const targetRange = spec.ranges.get(norm);
+      const callerVer = callerVersions[norm];
+      return (
+        targetRange !== undefined &&
+        callerStack.includes(norm) &&
+        callerVer !== undefined &&
+        !semverIntersects(targetRange, normalizeCallerRange(callerVer))
+      );
+    });
+  }
+
   return cardStack.some((tag) => {
+    if (typeof tag !== 'string') return false;
     const norm = normalize(tag);
-    return callerStack.includes(norm) && callerVersions[norm] !== undefined && !versionRangesIntersect(card.version_range, callerVersions[norm]);
+    const callerVer = callerVersions[norm];
+    return (
+      callerStack.includes(norm) &&
+      callerVer !== undefined &&
+      !semverIntersects(spec.range, normalizeCallerRange(callerVer))
+    );
   });
 }
 

@@ -6,7 +6,7 @@ import { MutationPipeline } from './mutation-pipeline.js';
 import { checkConflict } from './conflict-engine.js';
 import { computeTrust } from './trust-service.js';
 import { validateCardStrict, type Card } from '../types/card-schema.js';
-import { normalizeProjectKey } from '../utils/facets-intersect.js';
+import { normalizeProjectKey, parseVersionRangeSpec, stripBalancedQuotes } from '../utils/facets-intersect.js';
 import { generateSlug } from '../utils/slug-generator.js';
 import { daysSince } from '../utils/date.js';
 import { resolveSupersededBy } from '../utils/supersede-trace.js';
@@ -99,7 +99,7 @@ export async function saveLearningDraft(
     scope: input.scope,
     applies_to: input.applies_to,
     stack: input.stack,
-    version_range: input.version_range,
+    version_range: typeof input.version_range === 'string' ? stripBalancedQuotes(input.version_range) : input.version_range,
     sensitivity: input.sensitivity ?? 'normal',
     source_commit: input.source_commit,
     source_repo: input.source_repo,
@@ -126,6 +126,29 @@ export async function saveLearningDraft(
     scanContent: input.body,
     validate: () => {
       validatedCard = validateCardStrict(cardData);
+
+      if (validatedCard.stack.some((t) => t.includes('@'))) {
+        throw new ValidationError([
+          {
+            field: 'stack',
+            message:
+              'stack tags must be bare technology names (e.g. "flutter"), without "@version" — put versions in version_range.',
+          },
+        ]);
+      }
+
+      if (
+        validatedCard.version_range === '' ||
+        parseVersionRangeSpec(validatedCard.version_range).kind === 'invalid'
+      ) {
+        throw new ValidationError([
+          {
+            field: 'version_range',
+            message:
+              'version_range must be "*", a valid semver range (e.g. "^3.4.0"), or "<tech>@<semver>" ranges (e.g. "pgx@^5.0.0, gorm@^1.25.0").',
+          },
+        ]);
+      }
 
       // supersedes is a pending marker only (AD-13) — the old card must exist, but is never touched here.
       if (validatedCard.supersedes) {

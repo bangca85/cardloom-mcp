@@ -8,6 +8,7 @@ import { getDatabase, closeDatabase } from '../../src/db/database.js';
 import { initKnowledgeStore } from '../../src/services/knowledge-store.js';
 import { resetGit, getGit } from '../../src/services/git-service.js';
 import { initializeSchema } from '../../src/db/schema.js';
+import { reconcileIndex } from '../../src/services/index-reconciler.js';
 import { saveLearningDraft, renderCard, updateCardStatus, type SaveLearningDraftInput } from '../../src/services/card-service.js';
 import { searchCards } from '../../src/services/search-service.js';
 import { ConflictError, ValidationError, SecretDetectedError, NotFoundError, InvalidTransitionError } from '../../src/types/errors.js';
@@ -172,6 +173,39 @@ describe('saveLearningDraft', () => {
 
     const count = db.prepare('SELECT COUNT(*) as c FROM cards').get() as { c: number };
     expect(count.c).toBe(1);
+  });
+
+  it('saveLearningDraft rejects @version inside stack tags and unparseable version_range, while accepting scoped pkg@range', async () => {
+    await expect(
+      saveLearningDraft(db, storePath, baseInput({ stack: ['flutter@3.44.5'] })),
+    ).rejects.toThrow(/stack tags must be bare technology names/i);
+
+    await expect(
+      saveLearningDraft(db, storePath, baseInput({ version_range: 'n/a' })),
+    ).rejects.toThrow(/version_range must be "\*"/i);
+
+    const ok = await saveLearningDraft(
+      db,
+      storePath,
+      baseInput({
+        title: 'Scoped version range card',
+        stack: ['go', 'pgx'],
+        version_range: 'pgx@^5.0.0',
+      }),
+    );
+    expect(ok.status).toBe('draft');
+
+    const quoted = await saveLearningDraft(
+      db,
+      storePath,
+      baseInput({
+        title: 'Quoted version range card',
+        stack: ['rust'],
+        version_range: '">=1.75.0 <2.0.0"',
+      }),
+    );
+    const parsed = matter(fs.readFileSync(path.join(storePath, 'cards', `${quoted.id}.md`), 'utf-8'));
+    expect(parsed.data['version_range']).toBe('>=1.75.0 <2.0.0');
   });
 });
 
@@ -358,6 +392,35 @@ describe('updateCardStatus', () => {
     const id = 'pattern-missing-reason-pattern';
 
     await expect(updateCardStatus(db, storePath, { id, action: 'deprecate' })).rejects.toThrow(ValidationError);
+  });
+
+  it('updateCardStatus can still deprecate a legacy card with non-semver version_range (AD-14)', async () => {
+    const legacyId = 'decision-legacy-custom-format';
+    fs.mkdirSync(path.join(storePath, 'cards'), { recursive: true });
+    fs.writeFileSync(
+      path.join(storePath, 'cards', `${legacyId}.md`),
+      [
+        '---',
+        'type: decision',
+        'scope: project',
+        'applies_to: [acme-app]',
+        'stack: [cbor]',
+        'version_range: custom-wire-v1',
+        'status: verified',
+        'sensitivity: normal',
+        'source_commit: 981bbcd',
+        'provenance: legacy AD',
+        'title: Legacy custom wire format',
+        'verified_by: reviewer',
+        'verification_method: chat-approval',
+        'last_verified: "2026-07-31T00:00:00.000Z"',
+        '---',
+        '## Decision\nUse canonical CBOR frames.',
+      ].join('\n'),
+    );
+    await reconcileIndex(db, storePath);
+    const res = await updateCardStatus(db, storePath, { id: legacyId, action: 'deprecate', reason: 'superseded format' });
+    expect(res.status).toBe('deprecated');
   });
 });
 

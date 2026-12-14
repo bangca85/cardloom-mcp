@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import Database from 'better-sqlite3';
 import { initializeSchema } from '../../src/db/schema.js';
-import { searchCards, DEFAULT_SEARCH_LIMIT } from '../../src/services/search-service.js';
+import { searchCards, cardDriftsFor, DEFAULT_SEARCH_LIMIT } from '../../src/services/search-service.js';
 
 interface CardFixture {
   id: string;
@@ -402,5 +402,16 @@ describe('searchCards — default limit', () => {
 
   it('returns all 8 matching cards when limit: 10 is passed', () => {
     expect(searchCards(db, 'zebracrossing', { limit: 10 })).toHaveLength(8);
+  });
+
+  it('cardDriftsFor checks scoped version_range only against matching tech and avoids false multi-tag drift', () => {
+    const card = {
+      status: 'verified',
+      stack: JSON.stringify(['typescript', 'better-sqlite3']),
+      version_range: 'better-sqlite3@^13.0.0',
+    };
+    expect(cardDriftsFor(card, ['typescript', 'better-sqlite3'], { typescript: '5.8.0', 'better-sqlite3': '13.2.0' })).toBe(false);
+    expect(cardDriftsFor(card, ['typescript', 'better-sqlite3'], { typescript: '5.8.0', 'better-sqlite3': '12.4.0' })).toBe(true);
+    expect(cardDriftsFor(card, ['typescript', 'better-sqlite3'], { typescript: '5.8.0', 'better-sqlite3': 'not-a-semver' })).toBe(false);
   });
 });
