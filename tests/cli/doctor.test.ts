@@ -39,6 +39,21 @@ last_verified: "2026-01-01T00:00:00Z"
 Body of the doctor verified card.
 `;
 
+const DRAFT_WITH_NA_VERSION_RANGE = `---
+type: pattern
+scope: project
+applies_to: [api]
+stack: [node]
+version_range: "n/a"
+sensitivity: normal
+source_commit: abc123
+provenance: agent-observation
+title: Bad draft card
+status: draft
+---
+Body of the bad draft card.
+`;
+
 let tmp: string;
 
 beforeEach(() => {
@@ -105,33 +120,45 @@ describe('runDoctor', () => {
 function cardFile(opts: {
   title: string;
   status: 'draft' | 'verified' | 'deprecated';
+  scope?: 'project' | 'stack' | 'global';
+  applies_to?: string[];
+  project?: string;
+  stack?: string[];
+  version_range?: string;
   verifiedBy?: string;
   method?: string;
   deprecationReason?: string;
 }): string {
+  const scope = opts.scope ?? 'project';
+  const appliesTo = (opts.applies_to ?? ['api']).map((v) => JSON.stringify(v)).join(', ');
+  const stack = (opts.stack ?? ['node']).map((v) => JSON.stringify(v)).join(', ');
+  const versionRange = JSON.stringify(opts.version_range ?? '>=1.0.0');
   const lines = [
     '---',
     'type: pattern',
-    'scope: project',
-    'applies_to: [api]',
-    'stack: [node]',
-    'version_range: ">=1.0.0"',
+    `scope: ${scope}`,
+    `applies_to: [${appliesTo}]`,
+    `stack: [${stack}]`,
+    `version_range: ${versionRange}`,
     'sensitivity: normal',
     'source_commit: abc123',
     'provenance: agent-observation',
     `title: ${opts.title}`,
     `status: ${opts.status}`,
   ];
-  if (opts.verifiedBy) {
+  if (opts.project !== undefined) {
+    lines.push(`project: ${JSON.stringify(opts.project)}`);
+  }
+  if (opts.verifiedBy || opts.status === 'verified') {
     lines.push(
-      `verified_by: ${opts.verifiedBy}`,
-      `verification_method: "${opts.method}"`,
+      `verified_by: ${opts.verifiedBy ?? 'reviewer'}`,
+      `verification_method: ${JSON.stringify(opts.method ?? 'manual-review')}`,
       'last_verified: "2026-01-01T00:00:00Z"',
     );
   }
   if (opts.status === 'deprecated') {
     lines.push(
-      `deprecation_reason: "${opts.deprecationReason}"`,
+      `deprecation_reason: ${JSON.stringify(opts.deprecationReason ?? 'outdated')}`,
       'deprecated_at: "2026-02-01T00:00:00Z"',
       'deprecated_by: reviewer',
     );
@@ -358,6 +385,151 @@ describe('formatDoctorReport', () => {
     expect(text).toContain(tmp);
     expect(text).toContain(path.join(tmp, 'index.db'));
     expect(text).toMatch(/draft:\s+0/);
+  });
+});
+
+describe('runDoctor hygiene diagnostics', () => {
+  it('computes hygiene counts for invalid version_range, @ in stack, needs_review, draft-only projects, and missing benchmark IDs', async () => {
+    writeCard(tmp, 'decision-core.md', cardFile({ title: 'Core rule', status: 'verified', project: 'acme/core' }));
+    fs.mkdirSync(path.join(tmp, 'events'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'events', 'local.jsonl'),
+      [
+        JSON.stringify({ v: 1, card: 'decision-core', outcome: 'refuted', at: '2026-11-01T00:00:00.000Z' }),
+        JSON.stringify({ v: 1, card: 'decision-core', outcome: 'refuted', at: '2026-11-02T00:00:00.000Z' }),
+      ].join('\n') + '\n',
+    );
+    writeCard(
+      tmp,
+      'pattern-new-svc.md',
+      cardFile({ title: 'New svc rule', status: 'draft', project: 'acme/new-svc', stack: ['go@1.23'], version_range: 'n/a' }),
+    );
+    fs.mkdirSync(path.join(tmp, 'benchmark'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'benchmark', 'queries.yaml'),
+      '- id: q1\n  query: deleted\n  expected:\n    - gotcha-deleted-card\n',
+    );
+
+    const report = await runDoctor(tmp, path.join(tmp, 'index.db'), NOW);
+    expect(report.hygiene).toEqual({
+      invalidVersionRanges: 1,
+      versionInStackTags: 1,
+      needsReviewVerified: 1,
+      draftOnlyProjects: ['acme/new-svc'],
+      benchmarkMissingCards: 1,
+    });
+    const text = formatDoctorReport(report);
+    expect(text).toContain('Hygiene:');
+    expect(text).toContain('1 card(s) with non-semver version_range');
+    expect(text).toContain('1 card(s) with "@version" inside stack tags');
+    expect(text).toContain('1 verified card(s) flagged needs_review');
+    expect(text).toContain('draft-only projects (0 verified): acme/new-svc');
+    expect(text).toContain('1 card id(s) in benchmark/queries.yaml missing from store');
+  });
+
+  it('keeps EMPTY_STORE_HINT as the final line even when draft hygiene warnings are printed', async () => {
+    writeCard(tmp, 'pattern-bad-draft.md', DRAFT_WITH_NA_VERSION_RANGE);
+    const text = formatDoctorReport(await runDoctor(tmp, path.join(tmp, 'index.db'), NOW));
+    expect(text).toContain('Hygiene:');
+    expect(text.trimEnd().split('\n').at(-1)).toBe(EMPTY_STORE_HINT);
+  });
+
+  it('returns zeroed hygiene and prints no Hygiene section for missing or spotless stores', async () => {
+    const missingReport = await runDoctor(path.join(tmp, 'missing-store'), path.join(tmp, 'index.db'), NOW);
+    expect(missingReport.hygiene).toEqual({
+      invalidVersionRanges: 0,
+      versionInStackTags: 0,
+      needsReviewVerified: 0,
+      draftOnlyProjects: [],
+      benchmarkMissingCards: 0,
+    });
+    expect(formatDoctorReport(missingReport)).not.toContain('Hygiene:');
+
+    writeCard(tmp, 'pattern-clean.md', cardFile({ title: 'Clean rule', status: 'verified', project: 'acme/core' }));
+    fs.mkdirSync(path.join(tmp, 'benchmark'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'benchmark', 'queries.yaml'), '- query: clean\n  expected: pattern-clean\n');
+
+    const cleanReport = await runDoctor(tmp, path.join(tmp, 'index.db'), NOW);
+    expect(cleanReport.hygiene).toEqual({
+      invalidVersionRanges: 0,
+      versionInStackTags: 0,
+      needsReviewVerified: 0,
+      draftOnlyProjects: [],
+      benchmarkMissingCards: 0,
+    });
+    expect(formatDoctorReport(cleanReport)).not.toContain('Hygiene:');
+  });
+
+  it('excludes deprecated cards from schema hygiene, caps sorted draft-only projects at 10, and deduplicates missing expected/forbidden benchmark IDs', async () => {
+    writeCard(
+      tmp,
+      'pattern-old-bad.md',
+      cardFile({
+        title: 'Retired legacy card',
+        status: 'deprecated',
+        deprecationReason: 'outdated',
+        stack: ['node@18', 'pg@8'],
+        version_range: 'n/a',
+      }),
+    );
+    writeCard(tmp, 'pattern-shared-draft.md', cardFile({ title: 'Stack draft', status: 'draft', scope: 'stack', applies_to: [] }));
+    for (let i = 12; i >= 1; i--) {
+      const num = String(i).padStart(2, '0');
+      const useProjectField = i % 2 === 0;
+      writeCard(
+        tmp,
+        `pattern-proj-${num}.md`,
+        cardFile({
+          title: `Draft ${num}`,
+          status: 'draft',
+          ...(useProjectField ? { project: `acme/svc-${num}` } : { applies_to: [`acme/svc-${num}`] }),
+        }),
+      );
+    }
+    fs.mkdirSync(path.join(tmp, 'events'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'events', 'local.jsonl'),
+      [
+        JSON.stringify({ v: 1, card: 'pattern-proj-01', outcome: 'refuted', at: '2026-11-01T00:00:00.000Z' }),
+        JSON.stringify({ v: 1, card: 'pattern-proj-01', outcome: 'refuted', at: '2026-11-02T00:00:00.000Z' }),
+      ].join('\n') + '\n',
+    );
+    fs.mkdirSync(path.join(tmp, 'benchmark'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmp, 'benchmark', 'queries.yaml'),
+      [
+        '- query: q1',
+        '  kind: project_decision',
+        '  expected: missing-a',
+        '  forbidden:',
+        '    - missing-b',
+        '    - pattern-proj-01',
+        '- query: q2',
+        '  expected:',
+        '    - missing-a',
+        '    - missing-b',
+      ].join('\n') + '\n',
+    );
+
+    const report = await runDoctor(tmp, path.join(tmp, 'index.db'), NOW);
+    expect(report.hygiene).toEqual({
+      invalidVersionRanges: 0,
+      versionInStackTags: 0,
+      needsReviewVerified: 0,
+      draftOnlyProjects: [
+        'acme/svc-01',
+        'acme/svc-02',
+        'acme/svc-03',
+        'acme/svc-04',
+        'acme/svc-05',
+        'acme/svc-06',
+        'acme/svc-07',
+        'acme/svc-08',
+        'acme/svc-09',
+        'acme/svc-10',
+      ],
+      benchmarkMissingCards: 2,
+    });
   });
 });
 
