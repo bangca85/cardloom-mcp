@@ -6,9 +6,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type Database from 'better-sqlite3';
 import { getDatabase, closeDatabase } from '../src/db/database.js';
+import { WRITE_BACK_REMINDER } from '../src/config/messages.js';
 import { initKnowledgeStore } from '../src/services/knowledge-store.js';
 import { resetGit } from '../src/services/git-service.js';
-import { createServer } from '../src/server.js';
+import { attachShutdownHooks, createServer } from '../src/server.js';
 
 function tmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cardloom-mcp-server-'));
@@ -68,6 +69,37 @@ describe('MCP server surface (story 1.6)', () => {
       'search_knowledge',
       'update_card_status',
     ]);
+  });
+
+  it('WRITE_BACK_REMINDER tells agents not to report usage on unread snippets or unused related leads', () => {
+    expect(WRITE_BACK_REMINDER).toContain('get_card');
+    expect(WRITE_BACK_REMINDER).toContain('Do NOT report usage on unread search snippets');
+  });
+
+  it('documents bare stack tags, package-scoped version_range, restricted sensitivity, and short FTS queries in tool schemas', async () => {
+    const { tools } = await client.listTools();
+    const saveDraft = tools.find((t) => t.name === 'save_learning_draft')!;
+    const saveProps = (saveDraft.inputSchema as { properties: Record<string, { description?: string }> }).properties;
+    expect(saveProps['stack']?.description).toBe(
+      'Bare tech stack tags (e.g. ["go", "pgx"]), never with "@version" — put versions in version_range',
+    );
+    expect(saveProps['version_range']?.description).toBe(
+      'Semver range ("*", "^3.4.0") or package-scoped ranges ("pgx@^5.0.0, gorm@^1.25.0")',
+    );
+    expect(saveProps['sensitivity']?.description).toBe(
+      'Set "restricted" when the card names internal hosts/domains, cluster pods/secrets, vendor audit terms, or unpatched security gaps; defaults to "normal"',
+    );
+
+    const search = tools.find((t) => t.name === 'search_knowledge')!;
+    const searchProps = (search.inputSchema as { properties: Record<string, { description?: string }> }).properties;
+    expect(search.description).toContain('2–4 technical keywords');
+    expect(search.description).toContain('hidden_draft_matches');
+    expect(search.description).toContain('get_card');
+    expect(searchProps['query']?.description).toContain('2–4 technical keywords');
+
+    const reportUsage = tools.find((t) => t.name === 'report_card_usage')!;
+    expect(reportUsage.description).toContain('opened with get_card');
+    expect(reportUsage.description).toContain('never report on unread search_knowledge snippets');
   });
 
   it('exposes the distill_project_knowledge prompt and interpolates project_path', async () => {
@@ -355,5 +387,157 @@ describe('MCP server surface (story 1.6)', () => {
     };
     expect(body.error.code).toBe('invalid_transition');
     expect(body.error.message).toBe(`${oldId} is already superseded by ${firstId}`);
+  });
+});
+
+describe('attachShutdownHooks', () => {
+  it('attachShutdownHooks closes server and database once when stdin closes or SIGTERM fires', async () => {
+    const { EventEmitter } = await import('node:events');
+    const stdin = new EventEmitter();
+    const proc = new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>;
+    let closedServer = 0;
+    let closedDb = 0;
+    const exits: number[] = [];
+
+    const detach = attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {
+        closedServer++;
+      },
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+
+    stdin.emit('close');
+    stdin.emit('end');
+    (proc as unknown as InstanceType<typeof EventEmitter>).emit('SIGTERM');
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(closedServer).toBe(1);
+    expect(closedDb).toBe(1);
+    expect(exits).toEqual([0]);
+    detach();
+  });
+
+  it('closes database and exits 0 even if closeServer rejects, and detach removes signal listeners', async () => {
+    const { EventEmitter } = await import('node:events');
+    const stdin = new EventEmitter();
+    const procEmitter = new EventEmitter();
+    const proc = procEmitter as unknown as Pick<NodeJS.Process, 'once' | 'off'>;
+    let closedDb = 0;
+    const exits: number[] = [];
+
+    const detachFirst = attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {},
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+    detachFirst();
+    procEmitter.emit('SIGINT');
+    stdin.emit('end');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(0);
+    expect(exits).toEqual([]);
+
+    attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc,
+      closeServer: async () => {
+        throw new Error('transport broken');
+      },
+      closeDb: () => {
+        closedDb++;
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+
+    procEmitter.emit('SIGINT');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(1);
+    expect(exits).toEqual([0]);
+
+    const procThrowDb = new EventEmitter();
+    attachShutdownHooks({
+      stdin: new EventEmitter() as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: procThrowDb as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      closeServer: async () => {},
+      closeDb: () => {
+        closedDb++;
+        throw new Error('db already closed');
+      },
+      onExit: (code) => {
+        exits.push(code);
+      },
+    });
+    procThrowDb.emit('SIGTERM');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(closedDb).toBe(2);
+    expect(exits).toEqual([0, 0]);
+  });
+
+  it('waits for in-flight tool work before closing DB, and bounds shutdown when closeServer hangs', async () => {
+    const { EventEmitter } = await import('node:events');
+    const order: string[] = [];
+    let finishInFlight!: () => void;
+    const inFlightDone = new Promise<void>((resolve) => {
+      finishInFlight = () => {
+        order.push('inFlightDone');
+        resolve();
+      };
+    });
+
+    const stdin = new EventEmitter();
+    attachShutdownHooks({
+      stdin: stdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      waitForInFlight: () => inFlightDone,
+      closeServer: async () => {
+        order.push('closeServer');
+      },
+      closeDb: () => {
+        order.push('closeDb');
+      },
+      onExit: (code) => {
+        order.push(`exit:${code}`);
+      },
+    });
+
+    stdin.emit('close');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual([]);
+    finishInFlight();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(order).toEqual(['inFlightDone', 'closeServer', 'closeDb', 'exit:0']);
+
+    const hungStdin = new EventEmitter();
+    const hungOrder: string[] = [];
+    attachShutdownHooks({
+      stdin: hungStdin as unknown as Pick<NodeJS.ReadStream, 'once'>,
+      proc: new EventEmitter() as unknown as Pick<NodeJS.Process, 'once' | 'off'>,
+      timeoutMs: 25,
+      closeServer: () => new Promise<void>(() => {}),
+      closeDb: () => {
+        hungOrder.push('closeDb');
+      },
+      onExit: (code) => {
+        hungOrder.push(`exit:${code}`);
+      },
+    });
+    hungStdin.emit('end');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(hungOrder).toEqual(['closeDb', 'exit:0']);
   });
 });

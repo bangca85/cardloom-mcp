@@ -1,8 +1,9 @@
 import type Database from 'better-sqlite3';
+import { intersects as semverIntersects, validRange } from 'semver';
 import {
   facetsIntersect,
-  versionRangesIntersect,
-  arraysIntersect,
+  parseVersionRangeSpec,
+  stripBalancedQuotes,
   classifyScopeLayer,
   type FacetSet,
   type ScopeLayer,
@@ -176,6 +177,12 @@ function computeScopeRank(layer: ScopeLayer | null, facetMatch: boolean, drift: 
   return 3;
 }
 
+function normalizeCallerRange(raw: string): string {
+  const cleaned = stripBalancedQuotes(raw);
+  if (cleaned === '' || validRange(cleaned) === null) return '*';
+  return cleaned;
+}
+
 /**
  * The one drift rule (AD-10): a verified card drifts for a caller when one of its stack tags is in the
  * caller's stack with a known version that does not intersect the card's `version_range`. `card.stack` is the
@@ -188,6 +195,9 @@ export function cardDriftsFor(
 ): boolean {
   if (card.status !== 'verified') return false;
 
+  const spec = parseVersionRangeSpec(card.version_range);
+  if (spec.kind === 'wildcard' || spec.kind === 'invalid') return false;
+
   let cardStack: string[];
   try {
     const parsed = JSON.parse(card.stack);
@@ -196,13 +206,34 @@ export function cardDriftsFor(
     return false;
   }
 
-  const normalize = (tag: string): string => tag.toLowerCase().replace(/\s+/g, '-');
+  const normalize = (tag: string): string => tag.trim().toLowerCase().replace(/\s+/g, '-');
   const callerStack = stack.map(normalize);
   const callerVersions = Object.fromEntries(Object.entries(versions).map(([k, v]) => [normalize(k), v]));
 
+  if (spec.kind === 'scoped') {
+    return cardStack.some((tag) => {
+      if (typeof tag !== 'string') return false;
+      const norm = normalize(tag);
+      const targetRange = spec.ranges.get(norm);
+      const callerVer = callerVersions[norm];
+      return (
+        targetRange !== undefined &&
+        callerStack.includes(norm) &&
+        callerVer !== undefined &&
+        !semverIntersects(targetRange, normalizeCallerRange(callerVer))
+      );
+    });
+  }
+
   return cardStack.some((tag) => {
+    if (typeof tag !== 'string') return false;
     const norm = normalize(tag);
-    return callerStack.includes(norm) && callerVersions[norm] !== undefined && !versionRangesIntersect(card.version_range, callerVersions[norm]);
+    const callerVer = callerVersions[norm];
+    return (
+      callerStack.includes(norm) &&
+      callerVer !== undefined &&
+      !semverIntersects(spec.range, normalizeCallerRange(callerVer))
+    );
   });
 }
 
@@ -214,6 +245,35 @@ function computeDrift(card: CardRow, context?: SearchContext): boolean {
 /** True when the index holds at least one verified card (used to explain an empty store). */
 export function hasVerifiedCards(db: Database.Database): boolean {
   return db.prepare("SELECT 1 FROM cards WHERE status = 'verified' LIMIT 1").get() !== undefined;
+}
+
+/**
+ * Counts draft cards matching all query terms via FTS5 without exposing any draft ID, title, or body (AD-10/AD-15).
+ * Respects sensitivity filtering (`normal` only unless `opts.includeRestricted` is true).
+ */
+export function countMatchingDrafts(
+  db: Database.Database,
+  query: string,
+  opts?: { includeRestricted?: boolean },
+): number {
+  if (typeof query !== 'string' || !query.trim()) return 0;
+  const andQuery = buildFtsQuery(query);
+  if (!andQuery) return 0;
+  const sensitivityClause = opts?.includeRestricted ? '' : "AND cards.sensitivity = 'normal'";
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM cards_fts JOIN cards ON cards.rowid = cards_fts.rowid WHERE cards_fts MATCH @query AND cards.status = 'draft' ${sensitivityClause}`,
+      )
+      .get({ query: andQuery }) as { c: number } | undefined;
+    return row?.c ?? 0;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if ((err as { code?: unknown }).code === 'SQLITE_ERROR' && FTS_SYNTAX_ERROR.test(message)) {
+      return 0;
+    }
+    throw err;
+  }
 }
 
 export function searchCards(db: Database.Database, query: string, opts: SearchOptions = {}, now: Date = new Date()): SearchResultItem[] {

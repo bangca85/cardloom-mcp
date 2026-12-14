@@ -3,7 +3,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveLauncherEnv } from '../dist/cli/launcher-env.js';
+
+const nodeVer = process.env.CARDLOOM_TEST_NODE_VERSION ?? process.versions.node;
+const major = Number(String(nodeVer).split('.')[0]);
+if (!Number.isFinite(major) || major < 22) {
+  console.error(
+    `[cardloom-mcp] Node >= 22 is required (found v${nodeVer}). Switch your PATH or nvm default to Node 22+ and try again.`,
+  );
+  process.exit(1);
+}
 
 const USAGE = [
   'Usage: cardloom-mcp                start the MCP server on stdio',
@@ -50,6 +58,7 @@ if (arg === 'install') {
     process.exitCode = 1;
   }
 } else {
+  const { resolveLauncherEnv } = await import('../dist/cli/launcher-env.js');
   const resolved = resolveLauncherEnv(process.env, os.homedir());
   for (const [key, value] of Object.entries(resolved)) {
     const current = process.env[key];

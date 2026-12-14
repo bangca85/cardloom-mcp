@@ -1,5 +1,11 @@
 import type Database from 'better-sqlite3';
-import { searchCards, hasVerifiedCards, type SearchContext, type SearchOptions } from '../services/search-service.js';
+import {
+  searchCards,
+  hasVerifiedCards,
+  countMatchingDrafts,
+  type SearchContext,
+  type SearchOptions,
+} from '../services/search-service.js';
 import { WRITE_BACK_REMINDER, EMPTY_STORE_HINT } from '../config/messages.js';
 import { classifyOutcome, recordSearch } from '../services/telemetry-service.js';
 
@@ -69,6 +75,14 @@ export function handleSearchKnowledge(
   }));
 
   const noDirectMatch = found.length > 0 && found.every((item) => item.match === 'related');
+  let hiddenDraftMatches = 0;
+  if (!args.include_drafts && (results.length === 0 || noDirectMatch)) {
+    try {
+      hiddenDraftMatches = countMatchingDrafts(db, args.query, { includeRestricted: args.include_restricted });
+    } catch {
+      hiddenDraftMatches = 0;
+    }
+  }
 
   return {
     content: [
@@ -77,6 +91,7 @@ export function handleSearchKnowledge(
         text: JSON.stringify({
           results,
           ...(noDirectMatch && { no_direct_match: true }),
+          ...(hiddenDraftMatches > 0 && { hidden_draft_matches: hiddenDraftMatches }),
           ...(!hasVerifiedCards(db) && { hint: EMPTY_STORE_HINT }),
           write_back_reminder: WRITE_BACK_REMINDER,
         }),

@@ -19,4 +19,11 @@ describe('AGENT_INSTRUCTIONS', () => {
     expect(AGENT_INSTRUCTIONS).not.toContain('cardloom:start');
     expect(AGENT_INSTRUCTIONS).not.toContain('cardloom:end');
   });
+
+  it('teaches short 2-4 keyword FTS queries, get_card before report_card_usage, and restricted sensitivity criteria', () => {
+    expect(AGENT_INSTRUCTIONS).toContain('2–4 technical keywords');
+    expect(AGENT_INSTRUCTIONS).toContain('get_card');
+    expect(AGENT_INSTRUCTIONS).toMatch(/never call `report_card_usage` on unread snippets/i);
+    expect(AGENT_INSTRUCTIONS).toContain('sensitivity: "restricted"');
+  });
 });

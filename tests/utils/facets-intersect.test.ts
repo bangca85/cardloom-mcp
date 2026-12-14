@@ -4,11 +4,13 @@ import {
   scopesIntersect,
   versionRangesIntersect,
   facetsIntersect,
+  hasVersionInStackTag,
+  parseVersionRangeSpec,
   classifyScopeLayer,
   normalizeProjectKey,
   PROJECT_KEY_RE,
   type FacetSet,
-} from '../../src/utils/facets-intersect';
+} from '../../src/utils/facets-intersect.js';
 
 function facet(overrides: Partial<FacetSet> = {}): FacetSet {
   return {
@@ -93,6 +95,81 @@ describe('versionRangesIntersect', () => {
     expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('[facets-intersect]'));
 
     errorSpy.mockRestore();
+  });
+
+  it('intersects scoped vs scoped and scoped vs bare ranges accurately', () => {
+    expect(versionRangesIntersect('pgx@^5.0.0, gorm@^1.25.0', 'pgx@5.5.0')).toBe(true);
+    expect(versionRangesIntersect('pgx@^5.0.0, gorm@^1.25.0', 'pgx@^4.0.0')).toBe(false);
+    expect(versionRangesIntersect('pgx@^5.0.0', 'gorm@^1.25.0')).toBe(true);
+    expect(versionRangesIntersect('pgx@^5.0.0', '5.2.0')).toBe(true);
+    expect(versionRangesIntersect('pgx@^5.0.0', '^4.0.0')).toBe(false);
+    expect(versionRangesIntersect('pgx@^5.0.0, gorm@^1.25.0', '1.25.4')).toBe(true);
+    expect(versionRangesIntersect('pgx@^5.0.0, gorm@^1.25.0', '9.0.0')).toBe(false);
+  });
+});
+
+describe('parseVersionRangeSpec', () => {
+  it('parses wildcard, bare semver, pkg@range, pkg space-range, comma/space lists, and marks junk invalid', () => {
+    expect(parseVersionRangeSpec('*')).toEqual({ kind: 'wildcard' });
+    expect(parseVersionRangeSpec(null)).toEqual({ kind: 'wildcard' });
+    expect(parseVersionRangeSpec(undefined)).toEqual({ kind: 'wildcard' });
+    expect(parseVersionRangeSpec('""')).toEqual({ kind: 'wildcard' });
+    expect(parseVersionRangeSpec('">=4.0.0 <5.0.0"')).toEqual({ kind: 'bare', range: '>=4.0.0 <5.0.0' });
+
+    const single = parseVersionRangeSpec('golang-jwt@4.5.0');
+    expect(single.kind).toBe('scoped');
+    if (single.kind === 'scoped') expect(single.ranges.get('golang-jwt')).toBe('4.5.0');
+
+    const multi = parseVersionRangeSpec('flutter_riverpod@3.3.2, drift >=2.34.0 <3.0.0');
+    expect(multi.kind).toBe('scoped');
+    if (multi.kind === 'scoped') {
+      expect(multi.ranges.get('flutter_riverpod')).toBe('3.3.2');
+      expect(multi.ranges.get('drift')).toBe('>=2.34.0 <3.0.0');
+    }
+
+    const spaceList = parseVersionRangeSpec('flutter_riverpod@3.3.2 drift@2.34.1');
+    expect(spaceList.kind).toBe('scoped');
+    if (spaceList.kind === 'scoped') {
+      expect(spaceList.ranges.get('flutter_riverpod')).toBe('3.3.2');
+      expect(spaceList.ranges.get('drift')).toBe('2.34.1');
+    }
+
+    const multiSpaceRange = parseVersionRangeSpec('flutter_secure_storage>=10.3.1 <11.0.0');
+    expect(multiSpaceRange.kind).toBe('scoped');
+    if (multiSpaceRange.kind === 'scoped') {
+      expect(multiSpaceRange.ranges.get('flutter_secure_storage')).toBe('>=10.3.1 <11.0.0');
+    }
+
+    const spacedTechRange = parseVersionRangeSpec('flutter >=3.44.0 <3.45.0');
+    expect(spacedTechRange.kind).toBe('scoped');
+    if (spacedTechRange.kind === 'scoped') {
+      expect(spacedTechRange.ranges.get('flutter')).toBe('>=3.44.0 <3.45.0');
+    }
+
+    const npmScoped = parseVersionRangeSpec('@types/node@^20.0.0 typescript@^5.0.0');
+    expect(npmScoped.kind).toBe('scoped');
+    if (npmScoped.kind === 'scoped') {
+      expect(npmScoped.ranges.get('@types/node')).toBe('^20.0.0');
+      expect(npmScoped.ranges.get('typescript')).toBe('^5.0.0');
+    }
+
+    expect(parseVersionRangeSpec('n/a').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('acme-wire-v1').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('project decision 2026-10-08').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('pgx@').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('pgx@^5.0.0,, gorm@^1.25.0').kind).toBe('invalid');
+    expect(parseVersionRangeSpec('a'.repeat(600)).kind).toBe('invalid');
+  });
+});
+
+describe('hasVersionInStackTag', () => {
+  it('allows bare technology names and bare @scope/pkg tags while rejecting @version and non-slash @tags', () => {
+    expect(hasVersionInStackTag('go')).toBe(false);
+    expect(hasVersionInStackTag('@types/node')).toBe(false);
+    expect(hasVersionInStackTag('  @modelcontextprotocol/sdk  ')).toBe(false);
+    expect(hasVersionInStackTag('@types/node@22.0.0')).toBe(true);
+    expect(hasVersionInStackTag('flutter@3.44.5')).toBe(true);
+    expect(hasVersionInStackTag('@flutter')).toBe(true);
   });
 });
 
